@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/Stash-%E6%94%AF%E6%8C%81-purple?style=flat-square" alt="Stash">
 </p>
 
-> 原作者：baby（Yu9191）。当前为个人自托管备份仓库：[lizhiyu-dev/siri-llm](https://github.com/lizhiyu-dev/siri-llm)（同步自 v1.6.1）。
+> 原作者：baby（Yu9191）。当前为个人自托管备份仓库：[lizhiyu-dev/siri-llm](https://github.com/lizhiyu-dev/siri-llm)（同步自 v1.6.2）。
 
 Surge、Loon、Quantumult X、Stash 通用：把 Siri 的通用问答和画图改成用你自己的大模型，不需要服务器。
 
@@ -49,8 +49,8 @@ Surge 和 Stash 的脚本默认一天更新一次，想马上用新版，在工�
 
 参数、画图、自定义服务商等见[使用说明](docs/USAGE.md)，自己构建见[开发说明](docs/DEVELOPMENT.md)。
 
-> 真机验证过：Surge 和 Loon 的文字回答，Loon 的设置面板；续聊和 Gemini 画图的写法由 [@Rabbit-Spec](https://github.com/Rabbit-Spec) 在 iOS 和 Mac 上测试过。
-> 其余画图、写作工具、视觉智能、账号名，以及 Quantumult X、Stash 没在真机上用过，依据抓包、官方文档和自动测试编写。
+> 真机验证过：Surge 和 Loon 的文字回答，视觉智能；续聊和 Gemini 画图的写法由 [@Rabbit-Spec](https://github.com/Rabbit-Spec) 在 iOS 和 Mac 上测试过；Quantumult X 的远程重写导入由 [@macdaox](https://github.com/macdaox) 在真机上测试过。
+> 其余画图、写作工具、账号名，Quantumult X 导入之后的运行，以及 Stash 没在真机上用过，依据抓包、官方文档和自动测试编写；设置面板换了新界面，还没有在真机上看过。
 
 ## 免责声明
 
@@ -65,4 +65,5 @@ Surge 和 Stash 的脚本默认一天更新一次，想马上用新版，在工�
 
 ## 致谢
 
-- [@Rabbit-Spec](https://github.com/Rabbit-Spec)：提交了续聊、Gemini 原生画图和断流重试的修复，并在 iOS 和 Mac 上测试。
+- [@Rabbit-Spec](https://github.com/Rabbit-Spec)：提交了续聊、Gemini 原生画图和断流重试的修复，重做了设置面板的界面，并在 iOS 和 Mac 上测试。
+- [@macdaox](https://github.com/macdaox)：提交了 Quantumult X 远程重写导入报错的修复（去掉配置文件的段头），并在真机上测试。
