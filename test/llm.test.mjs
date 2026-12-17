@@ -3,8 +3,9 @@ import { test } from "node:test";
 import { surge } from "./surge-global.mjs";
 import { resolveConfig } from "../src/config.mjs";
 import { IMAGE_TOOL } from "../src/image.mjs";
-import { UpstreamError, buildRequest, callModel, endpoint, failureText, fetchWithRetry, notJsonError, parseResponse, toolsRejected } from "../src/llm.mjs";
+import { MAX_CITATIONS, UpstreamError, buildRequest, callModel, endpoint, extractAnnotations, failureText, fetchWithRetry, notJsonError, parseResponse, toolsRejected } from "../src/llm.mjs";
 import { describeNow } from "../src/now.mjs";
+import { DEEPSEEK_WEB_TOOLS } from "../src/providers.mjs";
 import { reply, startUpstream, stubHttp } from "./helpers.mjs";
 
 const text = t => ({ role: "user", parts: [{ type: "text", text: t }] });
@@ -144,11 +145,13 @@ test("notJsonError：有内容时给原文；内容是空的（200 / 204 / 只�
 	assert.throws(() => parseResponse(500, "", "text/plain"), /上游返回 500：（没有内容）/, "非 2xx 的空内容还是老说法");
 });
 
-test("toolsRejected：只有 400/404/422 并且提到工具 / 函数时才算「不支持工具」", () => {
+test("toolsRejected：只有 400/404/422 并且提到工具 / 函数 / 联网搜索时才算「不支持工具」", () => {
 	const err = (status, message) => new UpstreamError(message, status);
 	assert.equal(toolsRejected(err(400, "上游返回 400：Unsupported parameter: tools")), true);
 	assert.equal(toolsRejected(err(422, "上游返回 422：function calling is not supported")), true);
 	assert.equal(toolsRejected(err(400, "上游返回 400：该模型不支持工具调用")), true);
+	assert.equal(toolsRejected(err(400, "上游返回 400：Web search is not enabled for this organization.")), true, "Claude 的管理员关了联网搜索，文档里写的就是 400 说 web search is not enabled");
+	assert.equal(toolsRejected(err(401, "上游返回 401：web search is not enabled")), false);
 	assert.equal(toolsRejected(err(400, "上游返回 400：model not found")), false);
 	assert.equal(toolsRejected(err(401, "上游返回 401：invalid tool key")), false);
 	assert.equal(toolsRejected(new Error("tool")), false);
@@ -373,4 +376,86 @@ test("callModel：上游回 503 会自动重发一次（这里真等 1 秒），
 	assert.equal((await callModel(cfg, [text("ping")])).text, "重试成功");
 	assert.ok(Date.now() - started >= 900, "默认真的会等");
 	assert.equal(seen.length, 2);
+});
+
+test("buildRequest：serverTools 原样接在客户端工具后面，三种接口格式都一样；一个工具都没有就不写 tools", () => {
+	const ds = resolveConfig({ Provider: "deepseek", DeepSeekKey: "sk-ds", WebSearch: "1" });
+	const body = (cfg, options) => JSON.parse(buildRequest(cfg, "s", [text("搜索 DeepSeek")], options).body);
+
+	assert.deepEqual(body(ds, { serverTools: ds.serverTools }).tools, DEEPSEEK_WEB_TOOLS);
+	assert.deepEqual(body(ds, { serverTools: ds.serverTools }).thinking, { type: "disabled" }, "联网搜索要在关思考的情况下用");
+	const draw = { type: "function", function: { name: "generate_image", description: IMAGE_TOOL.description, parameters: IMAGE_TOOL.parameters } };
+	assert.deepEqual(body(ds, { tools: [IMAGE_TOOL], serverTools: ds.serverTools }).tools, [draw, ...DEEPSEEK_WEB_TOOLS]);
+
+	const web = [{ type: "web_search" }];
+	const url = { RelayURL: "https://example.com/v1" };
+	assert.deepEqual(body({ ...relay(url), format: "responses" }, { tools: [IMAGE_TOOL], serverTools: web }).tools, [{ type: "function", name: "generate_image", description: IMAGE_TOOL.description, parameters: IMAGE_TOOL.parameters }, ...web]);
+	assert.deepEqual(body(relay({ ...url, RelayFormat: "anthropic" }), { tools: [IMAGE_TOOL], serverTools: web }).tools, [{ name: "generate_image", description: IMAGE_TOOL.description, input_schema: IMAGE_TOOL.parameters }, ...web]);
+
+	for (const options of [undefined, {}, { tools: [], serverTools: [] }]) assert.equal("tools" in body(ds, options), false, JSON.stringify(options));
+});
+
+test("extractAnnotations / parseResponse：各家格式的网址引用统一成 url_citation，按网址去重、只收 http(s)、最多 MAX_CITATIONS 条；没有引用就没有 annotations", () => {
+	const chat = JSON.stringify({
+		choices: [
+			{
+				message: {
+					role: "assistant",
+					reasoning_content: "思考内容不会出现在结果里",
+					content: "DeepSeek V4.1 支持原生搜索。",
+					annotations: [
+						{ type: "url_citation", url_citation: { url: "https://api-docs.deepseek.com/a", title: "  DeepSeek \n 文档  ", start_index: 0, end_index: 10 } },
+						{ type: "url_citation", url_citation: { url: "https://api-docs.deepseek.com/a", title: "重复的网址去掉" } },
+						{ type: "url_citation", url_citation: { url: "https://api-docs.deepseek.com/b", title: "" } },
+						{ type: "url_citation", url_citation: { url: "ftp://invalid.test/x", title: "不是 http" } },
+					],
+					server_tool_calls: [{ index: 0, calls: [{ index: 0, type: "deepseek_web_search", status: "completed" }] }],
+				},
+			},
+		],
+	});
+	// DeepSeek 的响应前面可能有保活用的空行
+	assert.deepEqual(parseResponse(200, `\n\n${chat}`), {
+		text: "DeepSeek V4.1 支持原生搜索。",
+		toolCalls: [],
+		annotations: [
+			{ type: "url_citation", url_citation: { index: 0, title: "DeepSeek 文档", url: "https://api-docs.deepseek.com/a" } },
+			{ type: "url_citation", url_citation: { index: 1, title: "https://api-docs.deepseek.com/b", url: "https://api-docs.deepseek.com/b" } },
+		],
+	});
+
+	const responses = parseResponse(200, JSON.stringify({ output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "参考", annotations: [{ type: "url_citation", url: "https://openai.com/news", title: "OpenAI News" }] }] }] }));
+	assert.deepEqual(responses.annotations, [{ type: "url_citation", url_citation: { index: 0, title: "OpenAI News", url: "https://openai.com/news" } }]);
+
+	// Anthropic 的 content[].citations、web_search_tool_result 和顶层的网址字符串数组（同一个网址只算一条）
+	const anthropic = parseResponse(
+		200,
+		JSON.stringify({
+			type: "message",
+			content: [
+				{ type: "web_search_tool_result", content: [{ type: "web_search_result", url: "https://jma.go.jp/weather", title: "日本气象厅" }] },
+				{ type: "text", text: "来自 Claude", citations: [{ type: "web_search_result_location", url: "https://anthropic.com/a", title: "Anthropic" }] },
+			],
+			citations: ["https://perplexity.ai/x", "https://anthropic.com/a"],
+		}),
+	);
+	assert.deepEqual(anthropic.annotations, [
+		{ type: "url_citation", url_citation: { index: 0, title: "日本气象厅", url: "https://jma.go.jp/weather" } },
+		{ type: "url_citation", url_citation: { index: 1, title: "Anthropic", url: "https://anthropic.com/a" } },
+		{ type: "url_citation", url_citation: { index: 2, title: "https://perplexity.ai/x", url: "https://perplexity.ai/x" } },
+	]);
+
+	assert.equal(extractAnnotations({ citations: Array.from({ length: MAX_CITATIONS + 5 }, (_, i) => `https://example.com/${i}`) }).length, MAX_CITATIONS);
+
+	// 中转无视 stream:false 返回 SSE 时，各分片里的引用合在一起
+	const sse = [
+		'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"答"}}',
+		'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"citations_delta","citation":{"url":"https://docs.test/1","title":"引用1"}}}',
+		"data: [DONE]",
+		"",
+	].join("\n\n");
+	assert.deepEqual(parseResponse(200, sse), { text: "答", toolCalls: [], annotations: [{ type: "url_citation", url_citation: { index: 0, title: "引用1", url: "https://docs.test/1" } }] });
+
+	assert.deepEqual(parseResponse(200, JSON.stringify({ choices: [{ message: { content: "没有引用" } }] })), { text: "没有引用", toolCalls: [] });
+	assert.throws(() => parseResponse(200, `\n${JSON.stringify({ error: { message: "midstream failed" } })}`), /上游报错：midstream failed/);
 });

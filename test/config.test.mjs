@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { DEFAULT_ACCOUNT_TEXT, IMAGE_PROVIDERS, TIMEOUT, defaultSystemPrompt, maskKey, normalizeRelayURL, parseArgument, resolveConfig, resolveImageConfig } from "../src/config.mjs";
 import { DEFAULT_COMPOSE_PROMPT } from "../src/compose.mjs";
 import { DEFAULT_VISION_PROMPT } from "../src/vision.mjs";
-import { resolveProviderName } from "../src/providers.mjs";
+import { ANTHROPIC_WEB_TOOLS, DEEPSEEK_WEB_TOOLS, RESPONSES_WEB_TOOLS, resolveProviderName } from "../src/providers.mjs";
 import { argString } from "./helpers.mjs";
 
 test("parseArgument：值里可以放 & = % + 这些字符，不会被截断", () => {
@@ -115,6 +115,49 @@ test("resolveConfig：预设里固定带的请求参数（Grok 降推理强度�
 	for (const [provider, key] of [["claude", "ClaudeKey"], ["gemini", "GeminiKey"]]) assert.equal(pick(provider, key), undefined, provider);
 });
 
+test("resolveConfig：WebSearch 只认 1；DeepSeek / Responses / Claude 格式分别带对应搜索工具，与画图的互斥规则正确", () => {
+	const ds = extra => resolveConfig({ Provider: "deepseek", DeepSeekKey: "k", ...extra });
+	const draw = { ImageProvider: "grok", GrokKey: "g" };
+
+	assert.equal(ds().serverTools, undefined, "默认不联网");
+	for (const value of ["0", "", "true", "on"]) assert.equal(ds({ WebSearch: value }).serverTools, undefined, `WebSearch=${value}`);
+	const on = ds({ WebSearch: "1" });
+	assert.deepEqual(on.serverTools, DEEPSEEK_WEB_TOOLS);
+	assert.deepEqual(on.body, { thinking: { type: "disabled" } }, "联网搜索要在关思考的情况下用");
+	assert.deepEqual(ds({ WebSearch: "1", DeepSeekModel: "DeepSeek-Flash" }).serverTools, DEEPSEEK_WEB_TOOLS, "模型名不分大小写");
+
+	for (const model of ["deepseek-v4-pro", "deepseek-chat", "deepseek-flash-x"]) assert.equal(ds({ WebSearch: "1", DeepSeekModel: model }).serverTools, undefined, model);
+	for (const [provider, key] of [
+		["grok", "GrokKey"],
+		["openai", "OpenAIKey"],
+		["gemini", "GeminiKey"],
+	]) {
+		assert.equal(resolveConfig({ Provider: provider, [key]: "k", WebSearch: "1" }).serverTools, undefined, provider);
+	}
+	// 内置 Claude 及中转 Claude/Responses 支持联网
+	const claudeOn = resolveConfig({ Provider: "claude", ClaudeKey: "k", WebSearch: "1", ...draw });
+	assert.deepEqual(claudeOn.serverTools, ANTHROPIC_WEB_TOOLS);
+	assert.equal(claudeOn.image.ok, true, "Claude 模型联网与画图可共存");
+
+	assert.equal(resolveConfig({ Provider: "relay", RelayURL: "https://a.com/v1", RelayModel: "m", WebSearch: "1" }).serverTools, undefined);
+	const relayResp = resolveConfig({ Provider: "relay", RelayURL: "https://a.com/v1", RelayFormat: "responses", RelayModel: "gpt-6.2-sol", WebSearch: "1", ImageProvider: "relay", ImageModel: "gpt-image-2" });
+	assert.deepEqual(relayResp.serverTools, RESPONSES_WEB_TOOLS);
+	assert.equal(relayResp.image.ok, true, "Responses 联网与画图可共存");
+	assert.deepEqual(relayResp.image.extra, { output_format: "jpeg" }, "中转 gpt-image 默认 JPEG");
+	assert.deepEqual(relayResp.image.optionalExtra, ["output_format"], "这是默认值，上游不认时 generateImage 会去掉它重试");
+
+	const relayGemini = resolveConfig({ Provider: "relay", RelayURL: "https://a.com/v1", RelayFormat: "anthropic", RelayModel: "gemini-4-hydrogen-high", WebSearch: "1", ImageProvider: "relay", ImageModel: "gemini-nano-banana-3" });
+	assert.deepEqual(relayGemini.serverTools, ANTHROPIC_WEB_TOOLS);
+	assert.equal(relayGemini.image, null, "Gemini 经 Claude 接口联网时不能混画图工具");
+
+	// DeepSeek 联网工具不能和画图工具一起发：打开后 image 是 null，内置提示词也不再说能画图
+	assert.equal(ds(draw).image.ok, true);
+	assert.equal(ds({ ...draw, WebSearch: "1" }).image, null);
+	assert.equal(ds({ ...draw, WebSearch: "1" }).system, defaultSystemPrompt(false));
+	assert.equal(ds({ ...draw, WebSearch: "1", DeepSeekModel: "deepseek-v4-pro" }).image.ok, true, "这个型号用不了联网，画图照旧");
+	assert.equal(resolveImageConfig({ ...draw, Provider: "deepseek", DeepSeekKey: "k", WebSearch: "1" }).ok, true, "resolveImageConfig 不管联网");
+});
+
 test("resolveConfig：Grok 的回答长度用 max_completion_tokens（max_tokens 已弃用）；别家不变", () => {
 	assert.equal(resolveConfig({ GrokKey: "k" }).maxTokensField, "max_completion_tokens");
 	assert.equal(resolveConfig({ Provider: "deepseek", DeepSeekKey: "k" }).maxTokensField, undefined);
@@ -167,6 +210,7 @@ test("画图配置：留空就是不画；各家的默认模型和额外参数�
 	const gpt = resolveConfig({ ...chat, ImageProvider: "gpt" }).image;
 	assert.deepEqual([gpt.provider, gpt.label, gpt.key, gpt.model, gpt.extra], ["openai", "ChatGPT", "o", "gpt-image-2.6-flare", { output_format: "jpeg" }]);
 	assert.deepEqual(resolveConfig({ ...chat, ImageProvider: "openai", ImageModel: "gpt-image-2.5-sunburst" }).image.extra, { output_format: "jpeg" });
+	assert.equal("optionalExtra" in gpt, false, "官方 OpenAI 的预设自己带这个参数，不是可以去掉的默认值");
 	assert.deepEqual(resolveConfig({ ...chat, ImageProvider: "openai", ImageModel: "some-other-image" }).image.extra, {}, "不是 gpt-image 系列就不带 output_format");
 
 	const gemini = resolveConfig({ ...chat, ImageProvider: "gemini" }).image;

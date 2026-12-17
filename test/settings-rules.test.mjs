@@ -51,12 +51,13 @@ test("中转地址：必须 http(s)；只写域名时补 /v1；有空格拒绝�
 	assert.match(check("RelayURL", "https://a.com\n/v1").error, /不能有换行/);
 });
 
-test("接口格式：claude 归一成 anthropic；乱填拒绝", () => {
+test("接口格式：claude 归一成 anthropic，支持 responses；乱填拒绝", () => {
 	assert.deepEqual(check("RelayFormat", "OpenAI"), { value: "openai" });
+	assert.deepEqual(check("RelayFormat", "Responses"), { value: "responses" });
 	assert.deepEqual(check("RelayFormat", "claude"), { value: "anthropic" });
 	assert.deepEqual(check("RelayFormat", "anthropic"), { value: "anthropic" });
 	assert.deepEqual(check("RelayFormat", ""), { value: "" });
-	assert.match(check("RelayFormat", "gemini").error, /只能选 OpenAI 或 Claude/);
+	assert.match(check("RelayFormat", "gemini").error, /只能选 OpenAI、Responses 或 Claude/);
 });
 
 test("绘图服务商：只收能画图的，空值表示不画图", () => {
@@ -129,8 +130,8 @@ test("创作提示词：和系统提示词一样（保留引号、换行，统�
 	assert.ok(!check("ComposePrompt", "x".repeat(8001)).error.includes("系统提示词"));
 });
 
-test("接管项的开关：说「开」或「关」的各种写法都认，统一存成 1 / 0；乱写拒绝", () => {
-	for (const name of ["EnableChat", "EnableCompose", "EnableVision", "EnableAccount"]) {
+test("接管项和联网搜索的开关：说「开」或「关」的各种写法都认，统一存成 1 / 0；乱写拒绝", () => {
+	for (const name of ["EnableChat", "EnableCompose", "EnableVision", "EnableAccount", "WebSearch"]) {
 		for (const on of ["1", "true", "ON", " yes ", "开", "打开", "开启", "启用"]) assert.deepEqual(check(name, on), { value: "1" }, `${name} ${on}`);
 		for (const off of ["0", "false", "Off", "no", "关", "关闭", "禁用"]) assert.deepEqual(check(name, off), { value: "0" }, `${name} ${off}`);
 		for (const bad of ["", "2", "maybe", "开关", "-1", "1.0"]) assert.match(check(name, bad).error, /开关只能填 1（打开）或 0（关闭）/, `${name} ${bad}`);

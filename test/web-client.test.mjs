@@ -788,6 +788,57 @@ test("接管：点开关只改草稿（栏里多一项）；再点回去就不�
 	assert.deepEqual(panel.pill(), { text: "部分已关闭", tone: "warn" });
 });
 
+test("联网搜索：只有对话用 DeepSeek 时才有这张卡片；点开关只改草稿，保存后写进设置；打开后绘图卡片提示这时不能画图", async () => {
+	const grok = await openPanel({ args: GROK });
+	grok.go("模型");
+	assert.ok(!grok.titles().includes("联网搜索"), "别家服务商没有联网搜索");
+
+	const panel = await openPanel({ args: { Provider: "deepseek", DeepSeekKey: "sk-ds-1234567890abcdef", ImageProvider: "grok", GrokKey: "xai-abcdefghijkl" } });
+	assert.equal(panel.isOn("联网搜索"), false, "默认关着");
+	assert.deepEqual(panel.activeNote("联网搜索"), ["关闭：只用模型自己的知识回答。"]);
+	assert.equal(panel.section("联网搜索").querySelector(".hint").textContent, "只有 deepseek-flash 支持");
+	assert.ok(!panel.section("绘图").querySelector(".foot").textContent.includes("联网搜索"));
+
+	const calls = panel.calls.length;
+	panel.toggle("联网搜索");
+	assert.equal(panel.isOn("联网搜索"), true);
+	assert.deepEqual(panel.activeNote("联网搜索"), ["打开：这时 Siri 不能画图。"]);
+	assert.match(panel.section("绘图").querySelector(".foot").textContent, /联网搜索打开着，这时不能画图/);
+	assert.equal(panel.barCount(), "1 项未保存");
+	assert.equal(panel.calls.length, calls, "点开关不发请求");
+	panel.toggle("联网搜索");
+	assert.equal(panel.barShown(), false, "改回原值，不再算修改");
+
+	panel.toggle("联网搜索");
+	panel.button("保存").click();
+	await panel.settle();
+	assert.deepEqual(panel.calls.find(call => call.action === "save").body, { set: { WebSearch: "1" } });
+	assert.deepEqual(readSettings(), { WebSearch: "1" });
+	assert.equal(panel.isOn("联网搜索"), true);
+
+	panel.choose(panel.select("对话模型", "服务商"), "grok");
+	assert.ok(!panel.titles().includes("联网搜索"), "换成别家，这张卡片就没了");
+	assert.ok(!panel.section("绘图").querySelector(".foot").textContent.includes("联网搜索"), "别家服务商用不了联网搜索，不提它");
+});
+
+test("联网搜索：中转切到 Responses / Claude 时显示卡片，Responses 可与画图共存、Claude 格式下的 Gemini 与画图互斥", async () => {
+	const panel = await openPanel({ args: { Provider: "relay", RelayURL: "https://example.com/v1", RelayModel: "gpt-6.2-sol", RelayFormat: "openai", ImageProvider: "relay", ImageModel: "gpt-image-2" } });
+	panel.go("模型");
+	assert.ok(!panel.titles().includes("联网搜索"), "OpenAI Chat 格式不显示联网搜索");
+
+	panel.button("Responses").click();
+	assert.ok(panel.titles().includes("联网搜索"), "切到 Responses 显示联网搜索");
+	panel.toggle("联网搜索");
+	assert.deepEqual(panel.activeNote("联网搜索"), ["打开：可与画图同时使用。"]);
+	assert.ok(!panel.section("绘图").querySelector(".foot").textContent.includes("这时不能画图"), "Responses 联网与画图可共存");
+
+	panel.button("Claude").click();
+	panel.type(panel.input("对话模型", "模型"), "gemini-4-hydrogen-high");
+	panel.go("模型");
+	assert.deepEqual(panel.activeNote("联网搜索"), ["打开：这时 Siri 不能画图。"]);
+	assert.match(panel.section("绘图").querySelector(".foot").textContent, /联网搜索打开着，这时不能画图/);
+});
+
 // ---------- 设置页 ----------
 
 test("通用设置：日志等级默认显示「警告（默认）」，选项保存的是英文等级；等待秒数、账号名有默认提示", async () => {
